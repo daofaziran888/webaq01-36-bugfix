@@ -18,7 +18,15 @@ export default defineConfig({
     open: false,
     strictPort: false,
   },
+  esbuild: { legalComments: 'none' },
+  define: {
+    __VUE_OPTIONS_API__: false,
+    __VUE_PROD_DEVTOOLS__: false,
+    __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false,
+  },
   build: {
+    // 多页入口无需 modulepreload polyfill；同源脚本用普通压缩传输即可。
+    modulePreload: { polyfill: false },
     outDir: 'dist',
     rollupOptions: { input: { app: 'index.html', desk: 'desk.html' } },
     sourcemap: false,

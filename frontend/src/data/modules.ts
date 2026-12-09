@@ -1,5 +1,9 @@
 import type { ModuleMeta } from './types'
 
+// 模块动作的前置判定放在领域层，共享页面与元数据只引用结果。
+import { validateAction as validateFlowAction } from '@/domain/flow'
+import { validateAction as validateMonthlyAction } from '@/domain/monthly'
+
 // 工作台从此处读取各模块的字段、状态和可执行操作。
 export const MODULES: ModuleMeta[] = [
   {
@@ -114,11 +118,14 @@ export const MODULES: ModuleMeta[] = [
     key: "flow",
     name: "流量测定",
     entity: "流量测定",
-    desc: "测定员记录断面编号与流速读数。",
+    desc: "测定员记录断面编号与流速读数；过流面积可后补，补录前不能确认整笔流量。",
     fields: ["断面编号", "流速读数", "过流面积", "登记编号", "负责人", "生效版本", "附注"],
+    requiredFields: ["断面编号", "流速读数"],
     statuses: ["草稿", "待确认", "已确认", "已撤回"],
     actions: ["测定流量", "提交确认", "撤回记录"],
     hold: null,
+    guard: (row, action) => validateFlowAction(action, row),
+    confirmNotice: "确认流量前会核实流速与过流面积的有效范围，缺项不当成零值。",
     actionTargets: {"测定流量": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"},
     metrics: ["流量测定数", "待确认流量", "已确认流量"],
   },
@@ -186,11 +193,13 @@ export const MODULES: ModuleMeta[] = [
     key: "monthly",
     name: "监测月报",
     entity: "监测月报",
-    desc: "负责人汇总统计月份与达标率。",
+    desc: "负责人汇总统计月份与达标率；统计前先核实流量依据的有效范围。",
     fields: ["统计月份", "流域名称", "达标率", "登记编号", "负责人", "生效版本", "附注"],
     statuses: ["草稿", "待确认", "已确认", "已撤回"],
     actions: ["提交月报", "提交确认", "撤回记录"],
     hold: null,
+    guard: (row, action) => validateMonthlyAction(action, row),
+    confirmNotice: "正式流量只按有效依据统计，暂时无数据记为待补而不是零。",
     actionTargets: {"提交月报": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"},
     metrics: ["月报总数", "待确认月报", "已确认月报"],
   },

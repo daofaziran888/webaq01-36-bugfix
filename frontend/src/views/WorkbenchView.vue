@@ -54,8 +54,71 @@
             </tr>
           </tbody>
         </table>
-        <p v-else class="cross-empty">暂无关联数据</p>
+        <p v-else class="cross-empty">{{ mod.note || '暂无关联数据' }}</p>
       </div>
+    </div>
+
+    <!-- 流量依据：面积缺失时保留实际流速，不按零值入账 -->
+    <div v-if="flowBasisRows.length > 0" class="basis-panel" data-testid="flow-basis-panel">
+      <h4>{{ meta.key === 'monthly' ? '月报流量依据核对' : '流量依据（流速 / 过流面积）' }}</h4>
+      <table class="data-table compact">
+        <thead>
+          <tr>
+            <th>登记编号</th>
+            <th>断面编号</th>
+            <th>流速读数</th>
+            <th>过流面积</th>
+            <th>流量</th>
+            <th>测定状态</th>
+            <th>统计依据</th>
+            <th v-if="meta.key === 'monthly'">此刻可领取</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="item in flowBasisRows"
+            :key="item.registration"
+            :data-testid="`basis-${item.registration}`"
+          >
+            <td>{{ item.registration }}</td>
+            <td>{{ item.sectionCode || '—' }}</td>
+            <td>{{ item.velocity || '—' }}</td>
+            <td>{{ item.area || '未补录' }}</td>
+            <td>{{ item.flowRate === null ? '待确认' : item.flowRate }}</td>
+            <td>{{ item.state }}</td>
+            <td>{{ item.basis || '未入账' }}</td>
+            <td v-if="meta.key === 'monthly'">
+              <template v-if="item.claimableProvisional">
+                <button
+                  class="link"
+                  type="button"
+                  :data-testid="`claim-${item.registration}`"
+                  @click="claimProvisional(item.registration)"
+                >
+                  领取临时依据
+                </button>
+                <button
+                  class="link"
+                  type="button"
+                  :data-testid="`hold-${item.registration}`"
+                  @click="retainPending(item.registration)"
+                >
+                  保留待补
+                </button>
+              </template>
+              <span v-if="!item.claimableProvisional" class="muted-text">
+                {{ item.basis === '正式' ? '已确认' : (item.basis ? '已入账' : '无需领取') }}
+              </span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="basis-hint">
+        <span v-if="monthlyCheck?.claimable.length">可领取临时资料：{{ monthlyCheck.claimable.join('、') }}</span>
+        <span v-if="monthlyCheck?.provisional.length">临时依据：{{ monthlyCheck.provisional.join('、') }}</span>
+        <span v-if="monthlyCheck?.pendingMaterials.length">待补资料：{{ monthlyCheck.pendingMaterials.join('、') }}</span>
+        <span v-if="monthlyCheck?.formal.length">正式流量：{{ monthlyCheck.formal.join('、') }}</span>
+      </p>
     </div>
 
     <form class="filter-bar" @submit.prevent="reload">
@@ -105,7 +168,7 @@
         <h3>登记{{ meta.entity }}</h3>
         <label v-for="field in meta.fields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="requiredFields.includes(field)" />
         </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
@@ -148,7 +211,14 @@ import { sectionMonitoringSnapshot } from '@/domain/flow'
 import { buildSampleTrace, suggestCalibrationForSample } from '@/domain/transfer'
 import { createHandoverTodoForOverdueDevice } from '@/domain/device'
 import { createHandoverOnAlertConfirm } from '@/domain/alert'
-import { createAuditOnMonthlyConfirm } from '@/domain/monthly'
+import {
+  acceptTemporaryFlowBasis,
+  createAuditOnMonthlyConfirm,
+  listFlowBasis,
+  monthlyBasisCheck,
+  retainPendingFlowBasis,
+} from '@/domain/monthly'
+import type { FlowBasisRow } from '@/domain/monthly'
 import { handoverSummaryForPerson, generateHandoverPatrolReminder } from '@/domain/handover'
 import { rejectAuditAndRevert } from '@/domain/audit'
 import { planktonEcologicalIndicator } from '@/domain/plankton'
@@ -162,6 +232,7 @@ const errorMessage = ref('')
 const sideEffectNote = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
+const requiredFields = meta.requiredFields ?? meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
@@ -172,7 +243,41 @@ const hasCrossModules = computed(() => {
   return ['station', 'patrol', 'flow', 'transfer', 'handover'].includes(props.moduleKey)
 })
 
-const crossModules = ref<Array<{ moduleKey: string; label: string; columns: string[]; rows: EntryRow[] }>>([])
+const crossModules = ref<Array<{ moduleKey: string; label: string; columns: string[]; rows: EntryRow[]; note?: string }>>([])
+
+// 流量依据面板：流量清单与月报都保留实际流速依据，缺面积记录也展示。
+const flowBasisRows = ref<FlowBasisRow[]>([])
+const monthlyCheck = ref<ReturnType<typeof monthlyBasisCheck> | null>(null)
+
+function refreshBasisPanel() {
+  if (props.moduleKey === 'flow') {
+    // 流量清单只展示自身的测定记录，台账历史号留给月报核对。
+    flowBasisRows.value = listFlowBasis().filter((item) => item.source === 'flow')
+    monthlyCheck.value = null
+  } else if (props.moduleKey === 'monthly') {
+    flowBasisRows.value = listFlowBasis()
+    monthlyCheck.value = monthlyBasisCheck()
+  } else {
+    flowBasisRows.value = []
+    monthlyCheck.value = null
+  }
+}
+
+function claimProvisional(registration: string) {
+  const entry = acceptTemporaryFlowBasis(registration)
+  sideEffectNote.value = entry
+    ? `已按临时依据接收 ${registration} 的有效流速`
+    : `无法为 ${registration} 领取临时依据`
+  refreshBasisPanel()
+}
+
+function retainPending(registration: string) {
+  const entry = retainPendingFlowBasis(registration)
+  sideEffectNote.value = entry
+    ? `已为 ${registration} 保留待补资料`
+    : `无法为 ${registration} 保留待补资料`
+  refreshBasisPanel()
+}
 
 function buildCrossPanelData() {
   crossModules.value = []
@@ -247,10 +352,14 @@ function buildCrossPanelData() {
     if (confirmedFlow) {
       const section = String(confirmedFlow['断面编号'] || '')
       const snap = sectionMonitoringSnapshot(section)
+      const avg = snap.avgFlowRate === null ? '暂无有效流量' : `${snap.avgFlowRate}`
+      const velocityOnly = snap.velocityOnlyRecords > 0
+        ? `；${snap.velocityOnlyRecords} 条仅有流速待补面积`
+        : ''
       crossModules.value = [
         {
           moduleKey: 'summary',
-          label: `断面 ${section} 综合监测`,
+          label: `断面 ${section} 综合监测（有效流量读数 ${snap.validFlowReadings} 条，平均流量 ${avg}${velocityOnly}）`,
           columns: [],
           rows: [],
         },
@@ -347,6 +456,7 @@ async function runActionWithSideEffect(action: string, row: EntryRow) {
     // 执行跨模块副作用
     const note = applyCrossModuleSideEffect(action, row)
     if (note) sideEffectNote.value = note
+    else if (result.message.includes('月报台账')) sideEffectNote.value = result.message
 
     await reload()
     if (showCrossPanel.value) buildCrossPanelData()
@@ -440,6 +550,7 @@ async function reload() {
     if (current !== requestNumber) return
     rows.value = payload.items
     total.value = payload.total
+    refreshBasisPanel()
     if (showCrossPanel.value) buildCrossPanelData()
   } catch (error) {
     if (current === requestNumber) errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
